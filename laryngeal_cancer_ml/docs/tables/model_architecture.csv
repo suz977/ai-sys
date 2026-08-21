@@ -1,0 +1,7 @@
+stage,layer_details
+Input,MFCC sequence (200 time steps x 40 coefficients)
+Block 1,Conv1D(64,k=5)+BatchNorm+MaxPool1D(2)+SpatialDropout(0.20)
+Block 2,Conv1D(128,k=5)+BatchNorm+MaxPool1D(2)+SpatialDropout(0.25)
+Block 3,Conv1D(256,k=3)+BatchNorm+MaxPool1D(2)+SpatialDropout(0.30)
+Head,GlobalAveragePooling1D+Dense(128,ReLU,L2=1e-4)+Dropout(0.50)
+Output,Dense(3,Softmax)

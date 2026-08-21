@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Voice-Based Laryngeal Screening</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <div class="hero-copy">
+          <span class="badge">Powered by CNN + MFCC</span>
+          <h1>Voice-Based Laryngeal Screening</h1>
+          <p>AI-assisted analysis of vocal characteristics using deep learning.</p>
+        </div>
+        <div class="signal-panel" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+      </section>
+
+      <section class="workspace">
+        <div class="upload-card">
+          <div class="analysis-intro">
+            <p class="eyebrow">Analyze Your Voice</p>
+            <h2>Choose how you want to provide your voice sample</h2>
+          </div>
+
+          <div class="input-options" id="inputOptions">
+            <button class="option-card active" id="uploadModeButton" type="button">
+              <span class="upload-icon">UP</span>
+              <strong>Upload Audio</strong>
+              <small>Existing recording</small>
+            </button>
+            <button class="option-card" id="recordModeButton" type="button">
+              <span class="upload-icon">REC</span>
+              <strong>Record Voice</strong>
+              <small>Record using mic</small>
+            </button>
+          </div>
+
+          <div class="mode-panel" id="uploadPanel">
+            <label class="drop-zone" id="dropZone" for="audioInput">
+              <input id="audioInput" type="file" accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4">
+              <span class="upload-icon">VO</span>
+              <strong>Upload your voice recording</strong>
+              <span>Drag and drop or click to browse</span>
+              <small>WAV, MP3, or M4A up to 16 MB</small>
+            </label>
+          </div>
+
+          <div class="mode-panel hidden" id="recordPanel">
+            <div class="instruction-card">
+              <p class="eyebrow">For best results</p>
+              <ul>
+                <li>Find a quiet environment.</li>
+                <li>Keep the microphone approximately 10 to 20 cm away.</li>
+                <li>Record a steady sustained vowel such as "ah" when possible.</li>
+                <li>Record for 5 to 15 seconds.</li>
+                <li>Avoid background noise.</li>
+              </ul>
+            </div>
+
+            <div class="record-idle" id="recordIdle">
+              <button class="primary-button record-start" id="startRecordButton" type="button">
+                Record Voice
+              </button>
+              <p id="recordSupportText">Uses your browser microphone. Recordings are sent only when you analyze.</p>
+            </div>
+
+            <div class="recording-panel hidden" id="recordingPanel">
+              <p class="eyebrow">Recording your voice</p>
+              <div class="timer-row">
+                <span class="record-dot"></span>
+                <strong id="recordTimer">00:00</strong>
+              </div>
+              <canvas id="waveformCanvas" width="900" height="140" aria-label="Live audio waveform"></canvas>
+              <button class="danger-button" id="stopRecordButton" type="button">Stop Recording</button>
+            </div>
+          </div>
+
+          <div class="file-panel hidden" id="filePanel">
+            <div>
+              <p class="eyebrow">Selected Recording</p>
+              <h2 id="fileName">No file selected</h2>
+              <p id="fileMeta"></p>
+            </div>
+            <button class="ghost-button" id="removeFile" type="button">Change</button>
+            <audio id="audioPlayer" controls></audio>
+          </div>
+
+          <button class="primary-button" id="analyzeButton" type="button" disabled>
+            Analyze Voice
+          </button>
+        </div>
+
+        <div class="status-card hidden" id="loadingCard">
+          <p class="eyebrow">Analyzing voice</p>
+          <h2>Processing vocal features</h2>
+          <div class="steps">
+            <span>Extracting vocal features</span>
+            <span>Running CNN model</span>
+            <span>Generating prediction</span>
+          </div>
+        </div>
+
+        <div class="error-card hidden" id="errorCard">
+          <p class="eyebrow">Unable to analyze</p>
+          <h2 id="errorText">Something went wrong.</h2>
+        </div>
+
+        <section class="results hidden" id="resultsCard">
+          <div class="results-heading">
+            <div>
+              <p class="eyebrow">Analysis Complete</p>
+              <h2>Model Prediction</h2>
+            </div>
+            <button class="ghost-button" id="resetButton" type="button">Analyze Another Recording</button>
+          </div>
+
+          <div class="prediction-card">
+            <p>Predicted Condition</p>
+            <strong id="predictionLabel">Normal</strong>
+            <span id="confidenceLabel">Confidence: 0%</span>
+            <small id="analyzedFile"></small>
+          </div>
+
+          <div class="probability-card">
+            <h3>Probability Distribution</h3>
+            <div id="probabilityList"></div>
+          </div>
+
+          <p class="disclaimer">
+            Important: This tool is an AI-based research/screening system and is not a medical diagnosis.
+            Voice-based predictions may be inaccurate and should not replace evaluation by a qualified
+            healthcare professional.
+          </p>
+        </section>
+      </section>
+    </main>
+
+    <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+  </body>
+</html>

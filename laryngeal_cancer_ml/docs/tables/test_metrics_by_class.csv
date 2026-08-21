@@ -1,0 +1,4 @@
+class,precision,recall,f1_score,support
+Normal,0.9314,0.8482,0.8879,112
+Laryngozele,0.8941,0.9048,0.8994,84
+Vox senilis,0.8409,0.9367,0.8862,79
