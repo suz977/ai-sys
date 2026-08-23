@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import sys
+import tempfile
 import uuid
 
 from flask import Flask, jsonify, render_template, request
@@ -9,7 +10,7 @@ import numpy as np
 import soundfile as sf
 from werkzeug.utils import secure_filename
 
-BASE_DIR = Path(__file__).parent
+BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR / "code"))
 
 from predict_voice import (
@@ -21,7 +22,7 @@ from predict_voice import (
 )
 
 
-UPLOAD_DIR = BASE_DIR / "uploads"
+UPLOAD_DIR = Path(os.environ.get("UPLOAD_FOLDER", tempfile.gettempdir())) / "laryngeal_uploads"
 ALLOWED_EXTENSIONS = {"wav", "mp3", "m4a", "webm", "ogg"}
 MAX_UPLOAD_SIZE = 16 * 1024 * 1024
 MIN_RECORDING_SECONDS = 3.0
@@ -93,6 +94,11 @@ def prepare_audio_for_prediction(path: Path, source: str) -> tuple[Path, Path | 
         return converted_path, converted_path, duration
 
     return path, None, duration
+
+
+@app.get("/health")
+def health():
+    return jsonify({"status": "healthy"}), 200
 
 
 @app.get("/")

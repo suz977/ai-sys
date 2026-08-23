@@ -1,0 +1,52 @@
+# Python / Bytecode
+__pycache__/
+*.pyc
+*.py[cod]
+*.class
+*.pyo
+
+# Virtual Environments
+.venv/
+.venv*/
+venv/
+tf_env/
+env/
+ENV/
+
+# Logs
+*.log
+flask*.log
+logs/
+
+# Temporary files and uploads
+uploads/
+laryngeal_uploads/
+*.tmp
+
+# Environment Variables
+.env
+.env.*
+!.env.example
+
+# IDE / Editor Files
+.vscode/
+.idea/
+.cursor/
+.trae/
+.trae-aicc/
+*.swp
+*.swo
+
+# OS Artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Large training arrays and local datasets (not needed for inference)
+*.npy
+
+# Unused legacy models (excluded from production deployment)
+models/voice_cnn_model.h5
+models/cnn_bilstm_model.h5
+laryngeal_cancer_ml/models/voice_cnn_model.h5
+laryngeal_cancer_ml/models/cnn_bilstm_model.h5

@@ -7,7 +7,7 @@ import numpy as np
 import tensorflow as tf
 
 
-BASE_DIR = Path(__file__).parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL_PATH = BASE_DIR / "models" / "voice_cnn_model_best.keras"
 DEFAULT_NORM_PATH = BASE_DIR / "models" / "feature_norm_stats.npz"
 
