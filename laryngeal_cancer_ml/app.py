@@ -6,6 +6,7 @@ import tempfile
 import uuid
 
 from flask import Flask, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -34,6 +35,20 @@ logger = logging.getLogger("laryngeal_app")
 
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_FOLDER", tempfile.gettempdir())) / "laryngeal_uploads"
 ALLOWED_EXTENSIONS = {"wav", "mp3", "m4a", "webm", "ogg"}
+MIME_TO_EXT = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
+    "audio/aac": "m4a",
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "application/ogg": "ogg",
+}
 MAX_UPLOAD_SIZE = 16 * 1024 * 1024
 
 app = Flask(__name__)
@@ -47,8 +62,16 @@ MODEL_LOAD_ERROR = None
 FFMPEG_STATUS = None
 
 
-def allowed_file(filename: str) -> bool:
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+def resolve_file_extension(filename: str | None, mimetype: str | None) -> str | None:
+    if filename and "." in filename:
+        ext = filename.rsplit(".", 1)[1].lower()
+        if ext in ALLOWED_EXTENSIONS:
+            return ext
+    if mimetype:
+        mime_clean = mimetype.split(";")[0].strip().lower()
+        if mime_clean in MIME_TO_EXT:
+            return MIME_TO_EXT[mime_clean]
+    return None
 
 
 def load_prediction_resources() -> None:
@@ -75,6 +98,18 @@ def error_response(message: str, status_code: int = 400):
     return jsonify({"success": False, "error": message}), status_code
 
 
+@app.errorhandler(HTTPException)
+def handle_http_exception(exc: HTTPException):
+    logger.warning("HTTP %s error: %s", exc.code, exc.description)
+    return jsonify({"success": False, "error": exc.description or "Bad request"}), exc.code or 400
+
+
+@app.errorhandler(Exception)
+def handle_unhandled_exception(exc: Exception):
+    logger.error("Unhandled server exception: %s", exc, exc_info=True)
+    return jsonify({"success": False, "error": "An internal server error occurred. Please try again."}), 500
+
+
 @app.get("/health")
 def health():
     return (
@@ -96,34 +131,58 @@ def index():
 
 @app.post("/predict")
 def predict():
+    logger.info(
+        "Predict request: method=%s, content_type=%s, content_length=%s, files_keys=%s, form_keys=%s",
+        request.method,
+        request.content_type,
+        request.content_length,
+        list(request.files.keys()),
+        list(request.form.keys()),
+    )
+
     if MODEL_LOAD_ERROR is not None or MODEL is None or NORM_MEAN is None or NORM_STD is None:
-        logger.error(f"Predict request rejected because model not loaded: {MODEL_LOAD_ERROR}")
+        logger.error("Predict request rejected: Model not loaded (%s)", MODEL_LOAD_ERROR)
         return error_response("The prediction model could not be loaded.", 503)
 
-    if "audio" not in request.files:
+    # Locate uploaded file from request.files
+    file = None
+    for key in ("audio", "file", "audio_file", "voice"):
+        if key in request.files:
+            file = request.files[key]
+            break
+
+    if file is None and len(request.files) > 0:
+        file = next(iter(request.files.values()))
+
+    if not file or not file.filename:
+        logger.warning("No audio file found in request.files (keys=%s)", list(request.files.keys()))
         return error_response("No audio file was uploaded.")
 
-    file = request.files["audio"]
-    if not file or not file.filename:
-        return error_response("No audio file was selected.")
+    mimetype = file.mimetype or getattr(file, "content_type", None)
+    logger.info(
+        "Audio file received: filename='%s', mimetype='%s'",
+        file.filename,
+        mimetype,
+    )
 
-    if not allowed_file(file.filename):
+    ext = resolve_file_extension(file.filename, mimetype)
+    if not ext:
+        logger.warning("Rejected unsupported file: filename='%s', mimetype='%s'", file.filename, mimetype)
         return error_response("Unsupported file type. Please upload a WAV, MP3, M4A, WebM, or OGG file.")
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    original_name = secure_filename(file.filename) or "recording.wav"
-    suffix = Path(original_name).suffix.lower()
-    temp_input_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{suffix}"
+    original_name = secure_filename(file.filename) or f"recording.{ext}"
+    temp_input_path = UPLOAD_DIR / f"{uuid.uuid4().hex}.{ext}"
     temp_converted_wav = None
     source = request.form.get("source", "upload")
 
     try:
         file.save(temp_input_path)
         if temp_input_path.stat().st_size == 0:
+            logger.warning("Uploaded file '%s' was empty (0 bytes)", original_name)
             return error_response("The uploaded file is empty.")
 
-        # Convert uploaded/recorded audio (M4A, MP3, WebM, OGG, or non-standard WAV)
-        # to normalized 22050 Hz 16-bit mono WAV using FFmpeg
+        # Convert uploaded/recorded audio to standardized 22050 Hz 16-bit mono WAV using FFmpeg
         temp_converted_wav = convert_audio_to_standard_wav(temp_input_path)
 
         # Validate audio content and duration
@@ -131,6 +190,14 @@ def predict():
 
         # Run CNN prediction on the standardized audio
         result = predict_with_model(temp_converted_wav, MODEL, NORM_MEAN, NORM_STD)
+
+        logger.info(
+            "Prediction success for '%s': result=%s, confidence=%.2f%%, duration=%.2fs",
+            original_name,
+            result["prediction"],
+            result["confidence"],
+            duration,
+        )
 
         return jsonify(
             {
@@ -145,13 +212,13 @@ def predict():
             }
         )
     except AudioValidationError as exc:
-        logger.warning(f"Audio validation failed for '{original_name}': {exc}")
+        logger.warning("Audio validation failed for '%s': %s", original_name, exc)
         return error_response(str(exc), 400)
     except AudioConversionError as exc:
-        logger.error(f"Audio conversion failed for '{original_name}': {exc}", exc_info=True)
+        logger.error("Audio conversion failed for '%s': %s", original_name, exc, exc_info=True)
         return error_response("Unable to process this audio format. Please try WAV, MP3, or M4A.", 400)
     except Exception as exc:
-        logger.error(f"Unexpected prediction exception for '{original_name}': {exc}", exc_info=True)
+        logger.error("Unexpected prediction exception for '%s': %s", original_name, exc, exc_info=True)
         return error_response("Unable to process this audio file. Please ensure the file is valid.", 500)
     finally:
         for p in (temp_input_path, temp_converted_wav):
@@ -159,12 +226,7 @@ def predict():
                 try:
                     p.unlink(missing_ok=True)
                 except OSError as exc:
-                    logger.debug(f"Failed to delete temp file {p}: {exc}")
-
-
-@app.errorhandler(413)
-def request_entity_too_large(_error):
-    return error_response("File is too large. Please upload an audio file under 16 MB.", 413)
+                    logger.debug("Failed to delete temp file %s: %s", p, exc)
 
 
 load_prediction_resources()

@@ -70,7 +70,45 @@ def run_tests():
         assert json_data.get("success") is True
         assert json_data.get("prediction") == "Normal"
 
-    # 8-10. Recording tests
+    # 8. User specific file test: "10-second pep talk.mp3"
+    pep_talk_mp3 = test_dir / "10-second pep talk.mp3"
+    subprocess.run(
+        [ffmpeg_exe, "-y", "-i", str(long_wav), str(pep_talk_mp3)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with open(pep_talk_mp3, "rb") as f:
+        data = {"audio": (f, "10-second pep talk.mp3"), "source": "upload"}
+        res = client.post("/predict", data=data, content_type="multipart/form-data")
+    json_data = res.get_json()
+    print(
+        f"Pep talk MP3 test: Status {res.status_code}, "
+        f"Pred: {json_data.get('prediction')}, Conf: {json_data.get('confidence')}%, "
+        f"Dur: {json_data.get('duration')}s"
+    )
+    assert res.status_code == 200
+    assert json_data.get("success") is True
+
+    # 9. Fallback key 'file' instead of 'audio'
+    with open(pep_talk_mp3, "rb") as f:
+        data = {"file": (f, "10-second pep talk.mp3"), "source": "upload"}
+        res = client.post("/predict", data=data, content_type="multipart/form-data")
+    json_data = res.get_json()
+    print(f"Fallback key 'file' test: Status {res.status_code}, Pred: {json_data.get('prediction')}")
+    assert res.status_code == 200
+    assert json_data.get("success") is True
+
+    # 10. Blob without extension with mimetype
+    with open(pep_talk_mp3, "rb") as f:
+        data = {"audio": (f, "blob", "audio/mpeg"), "source": "upload"}
+        res = client.post("/predict", data=data, content_type="multipart/form-data")
+    json_data = res.get_json()
+    print(f"Blob with mimetype test: Status {res.status_code}, Pred: {json_data.get('prediction')}")
+    assert res.status_code == 200
+    assert json_data.get("success") is True
+
+    # 11-13. Recording tests
     for ext in ["m4a", "webm", "ogg"]:
         file_path = test_dir / f"sample_normal.{ext}"
         with open(file_path, "rb") as f:
@@ -85,7 +123,7 @@ def run_tests():
         assert res.status_code == 200
         assert json_data.get("success") is True
 
-    # 11. Short recording (<3s) validation
+    # 14. Short recording (<3s) validation
     short_wav = test_dir / "short_test.m4a"
     subprocess.run(
         [ffmpeg_exe, "-y", "-i", str(src_wav), str(short_wav)],
@@ -101,7 +139,7 @@ def run_tests():
     assert res.status_code == 400
     assert "too short" in json_data.get("error", "").lower()
 
-    # 12. Invalid format test
+    # 15. Invalid format test
     data = {"audio": (io.BytesIO(b"dummy content"), "bad_file.txt"), "source": "upload"}
     res = client.post("/predict", data=data, content_type="multipart/form-data")
     json_data = res.get_json()
@@ -109,7 +147,7 @@ def run_tests():
     assert res.status_code == 400
     assert "unsupported file type" in json_data.get("error", "").lower()
 
-    # 13. Corrupted audio test
+    # 16. Corrupted audio test
     data = {"audio": (io.BytesIO(b"not a valid audio stream"), "corrupted.m4a"), "source": "upload"}
     res = client.post("/predict", data=data, content_type="multipart/form-data")
     json_data = res.get_json()
@@ -117,13 +155,26 @@ def run_tests():
     assert res.status_code == 400
     assert "unable to process this audio format" in json_data.get("error", "").lower()
 
-    # 14. Check upload dir is clean
+    # 17. HTTP Exception JSON handler test (404 and 405)
+    res_404 = client.get("/nonexistent-endpoint")
+    print(f"404 JSON test: Status {res_404.status_code}, Content-Type: {res_404.content_type}, Body: {res_404.get_json()}")
+    assert res_404.status_code == 404
+    assert res_404.is_json
+    assert res_404.get_json().get("success") is False
+
+    res_405 = client.get("/predict")
+    print(f"405 JSON test: Status {res_405.status_code}, Content-Type: {res_405.content_type}, Body: {res_405.get_json()}")
+    assert res_405.status_code == 405
+    assert res_405.is_json
+    assert res_405.get_json().get("success") is False
+
+    # 18. Check upload dir is clean
     remaining_files = list(UPLOAD_DIR.glob("*")) if UPLOAD_DIR.exists() else []
     print(f"Remaining temp files in {UPLOAD_DIR}: {len(remaining_files)}")
     assert len(remaining_files) == 0
 
     print("============================================================")
-    print("ALL TEST CASES PASSED SUCCESSFULLY!")
+    print("ALL 18 TEST CASES PASSED SUCCESSFULLY!")
     print("============================================================")
 
 

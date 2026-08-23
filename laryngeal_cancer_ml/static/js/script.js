@@ -376,6 +376,7 @@ async function analyzeVoice() {
   loadingCard.classList.remove("hidden");
   setState(state.ANALYZING);
 
+  // FormData: do NOT manually set Content-Type header so browser adds boundary
   const formData = new FormData();
   formData.append("audio", selectedFile);
   formData.append("source", selectedSource);
@@ -385,16 +386,44 @@ async function analyzeVoice() {
       method: "POST",
       body: formData,
     });
-    const data = await response.json();
 
-    if (!response.ok || !data.success) {
-      throw new Error(data.error || "Unable to process the audio file.");
+    const contentType = response.headers.get("content-type") || "";
+    let data = null;
+
+    if (contentType.includes("application/json")) {
+      try {
+        data = await response.json();
+      } catch (jsonErr) {
+        console.error("Failed to parse JSON response:", jsonErr);
+      }
+    } else {
+      const rawText = await response.text();
+      console.error(`Non-JSON response received (HTTP ${response.status}):`, rawText);
+    }
+
+    if (!response.ok) {
+      const serverError =
+        (data && data.error) ||
+        (data && data.message) ||
+        (response.status >= 500
+          ? "Server error. Please try again shortly."
+          : `Request error (${response.status}). Please check your audio file.`);
+      throw new Error(serverError);
+    }
+
+    if (!data || !data.success) {
+      throw new Error((data && data.error) || "Unable to process the audio file.");
     }
 
     renderResults(data);
   } catch (error) {
+    console.error("Prediction failed:", error);
     setState(selectedFile ? state.PREVIEW : state.IDLE);
-    showError(error.message);
+    const userMessage =
+      error.message && !error.message.includes("<!DOCTYPE") && !error.message.includes("Unexpected token")
+        ? error.message
+        : "Server returned an unexpected response. Please try again.";
+    showError(userMessage);
   } finally {
     loadingCard.classList.add("hidden");
   }
