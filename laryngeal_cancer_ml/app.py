@@ -5,9 +5,16 @@ import sys
 import tempfile
 import uuid
 
+# Configure conservative thread settings for CPU inference in containerized/multi-threaded WSGI
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("TF_NUM_INTRAOP_THREADS", "1")
+os.environ.setdefault("TF_NUM_INTEROP_THREADS", "1")
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
+import numpy as np
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR / "code"))
@@ -81,8 +88,11 @@ def load_prediction_resources() -> None:
     try:
         MODEL = load_cnn_model(DEFAULT_MODEL_PATH)
         NORM_MEAN, NORM_STD = load_norm_stats(DEFAULT_NORM_PATH)
+        # Warm-up model with dummy tensor to initialize C++ runtime and weights at startup
+        dummy_input = np.zeros((1, 200, 40), dtype=np.float32)
+        _ = MODEL(dummy_input, training=False)
         MODEL_LOAD_ERROR = None
-        logger.info("CNN model and normalization stats loaded successfully.")
+        logger.info("CNN model and normalization stats loaded and warmed up successfully.")
     except Exception as exc:
         MODEL_LOAD_ERROR = exc
         logger.error(f"Failed to load model resources: {exc}", exc_info=True)

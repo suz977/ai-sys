@@ -1,12 +1,25 @@
 import argparse
 import logging
+import os
 from pathlib import Path
 import sys
 import time
 
+# Configure conservative thread settings for CPU inference in containerized/multi-threaded WSGI
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("TF_NUM_INTRAOP_THREADS", "1")
+os.environ.setdefault("TF_NUM_INTEROP_THREADS", "1")
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+
 import librosa
 import numpy as np
 import tensorflow as tf
+
+try:
+    tf.config.threading.set_intra_op_parallelism_threads(1)
+    tf.config.threading.set_inter_op_parallelism_threads(1)
+except Exception:
+    pass
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR / "code"))
@@ -76,7 +89,7 @@ def preprocess_audio(path: str | Path, mean: np.ndarray, std: np.ndarray) -> np.
     try:
         features = extract_mfcc(path)
         features = (features - mean.squeeze(axis=(0, 1))) / std.squeeze(axis=(0, 1))
-        return np.expand_dims(features, axis=0)
+        return np.expand_dims(features.astype(np.float32), axis=0)
     except Exception as exc:
         raise ValueError("Unable to process the audio file.") from exc
 
@@ -88,13 +101,20 @@ def predict_with_model(
     std: np.ndarray,
 ) -> dict:
     features = preprocess_audio(path, mean, std)
-    logger.info("Stage (i): CNN inference started")
+    logger.info(
+        "Stage (i): CNN inference started: tensor_shape=%s, tensor_dtype=%s",
+        features.shape,
+        features.dtype,
+    )
     t_start = time.perf_counter()
-    probabilities = model.predict(features, verbose=0)[0]
+    # Use direct eager execution callable instead of model.predict() to eliminate Keras Dataset /
+    # batching engine overhead and avoid multi-threaded Gunicorn worker thread deadlocks
+    raw_output = model(features, training=False)
+    probabilities = raw_output.numpy()[0] if hasattr(raw_output, "numpy") else np.asarray(raw_output)[0]
     elapsed = time.perf_counter() - t_start
     pred_idx = int(np.argmax(probabilities))
     logger.info(
-        "Stage (j): CNN inference completed in %.3fs: prediction=%s, confidence=%.2f%%",
+        "Stage (j): CNN inference completed in %.4fs: prediction=%s, confidence=%.2f%%",
         elapsed,
         LABELS[pred_idx],
         float(probabilities[pred_idx] * 100),
