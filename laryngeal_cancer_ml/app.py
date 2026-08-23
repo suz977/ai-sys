@@ -14,6 +14,7 @@ sys.path.insert(0, str(BASE_DIR / "code"))
 
 from audio_utils import (
     AudioConversionError,
+    AudioConversionTimeoutError,
     AudioValidationError,
     check_ffmpeg_version,
     convert_audio_to_standard_wav,
@@ -178,9 +179,12 @@ def predict():
 
     try:
         file.save(temp_input_path)
-        if temp_input_path.stat().st_size == 0:
+        file_size = temp_input_path.stat().st_size
+        if file_size == 0:
             logger.warning("Uploaded file '%s' was empty (0 bytes)", original_name)
             return error_response("The uploaded file is empty.")
+
+        logger.info("Stage (a): Temporary file written: path=%s, size=%d bytes", temp_input_path.name, file_size)
 
         # Convert uploaded/recorded audio to standardized 22050 Hz 16-bit mono WAV using FFmpeg
         temp_converted_wav = convert_audio_to_standard_wav(temp_input_path)
@@ -192,7 +196,7 @@ def predict():
         result = predict_with_model(temp_converted_wav, MODEL, NORM_MEAN, NORM_STD)
 
         logger.info(
-            "Prediction success for '%s': result=%s, confidence=%.2f%%, duration=%.2fs",
+            "Stage (k): Response generated for '%s': prediction=%s, confidence=%.2f%%, duration=%.2fs",
             original_name,
             result["prediction"],
             result["confidence"],
@@ -211,6 +215,9 @@ def predict():
                 },
             }
         )
+    except AudioConversionTimeoutError as exc:
+        logger.error("Audio conversion timed out for '%s': %s", original_name, exc)
+        return error_response("Audio conversion timed out. Please try another audio file.", 400)
     except AudioValidationError as exc:
         logger.warning("Audio validation failed for '%s': %s", original_name, exc)
         return error_response(str(exc), 400)

@@ -2,6 +2,7 @@ import argparse
 import logging
 from pathlib import Path
 import sys
+import time
 
 import librosa
 import numpy as np
@@ -24,6 +25,8 @@ LABELS = {
 
 def extract_mfcc(path: str | Path) -> np.ndarray:
     p = Path(path)
+    logger.info("Stage (g): MFCC extraction started: %s", p.name)
+    t_start = time.perf_counter()
     temp_converted = None
     try:
         try:
@@ -49,6 +52,8 @@ def extract_mfcc(path: str | Path) -> np.ndarray:
         else:
             mfcc = mfcc[:max_len]
 
+        elapsed = time.perf_counter() - t_start
+        logger.info("Stage (h): MFCC extraction completed in %.3fs: shape=%s", elapsed, mfcc.shape)
         return mfcc.astype(np.float32)
     finally:
         if temp_converted and temp_converted.exists():
@@ -83,8 +88,17 @@ def predict_with_model(
     std: np.ndarray,
 ) -> dict:
     features = preprocess_audio(path, mean, std)
+    logger.info("Stage (i): CNN inference started")
+    t_start = time.perf_counter()
     probabilities = model.predict(features, verbose=0)[0]
+    elapsed = time.perf_counter() - t_start
     pred_idx = int(np.argmax(probabilities))
+    logger.info(
+        "Stage (j): CNN inference completed in %.3fs: prediction=%s, confidence=%.2f%%",
+        elapsed,
+        LABELS[pred_idx],
+        float(probabilities[pred_idx] * 100),
+    )
     probabilities_percent = {
         LABELS[idx]: float(probabilities[idx] * 100) for idx in range(len(LABELS))
     }

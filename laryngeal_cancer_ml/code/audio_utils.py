@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 
 import librosa
@@ -16,6 +17,7 @@ MIN_RECORDING_SECONDS = 3.0
 MAX_AUDIO_SECONDS = 32.0
 MIN_SIGNAL_RMS = 1e-5
 TARGET_SAMPLE_RATE = 22050
+CONVERSION_TIMEOUT_SECONDS = 20
 
 _CACHED_FFMPEG_EXE = None
 
@@ -27,6 +29,11 @@ class AudioProcessingError(Exception):
 
 class AudioConversionError(AudioProcessingError):
     """Raised when FFmpeg conversion fails."""
+    pass
+
+
+class AudioConversionTimeoutError(AudioProcessingError):
+    """Raised when FFmpeg conversion times out."""
     pass
 
 
@@ -109,7 +116,8 @@ def check_ffmpeg_version() -> str:
     exe = get_ffmpeg_executable()
     try:
         proc = subprocess.run(
-            [exe, "-version"],
+            [exe, "-y", "-nostdin", "-hide_banner", "-version"],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -145,14 +153,18 @@ def convert_audio_to_standard_wav(input_path: Path | str, output_path: Path | st
         out_p.parent.mkdir(parents=True, exist_ok=True)
 
     ffmpeg_exe = get_ffmpeg_executable()
+    logger.info("Stage (b): FFmpeg executable resolved: %s", ffmpeg_exe)
 
     cmd = [
         ffmpeg_exe,
         "-y",
+        "-nostdin",
         "-hide_banner",
         "-loglevel", "error",
         "-i", str(in_p),
         "-vn",
+        "-sn",
+        "-dn",
         "-ac", "1",
         "-ar", str(TARGET_SAMPLE_RATE),
         "-c:a", "pcm_s16le",
@@ -160,30 +172,69 @@ def convert_audio_to_standard_wav(input_path: Path | str, output_path: Path | st
         str(out_p),
     ]
 
+    logger.info("Stage (c): FFmpeg conversion started: input=%s (%d bytes), output=%s", in_p.name, in_p.stat().st_size, out_p.name)
+    t_start = time.perf_counter()
+
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=30,
+            timeout=CONVERSION_TIMEOUT_SECONDS,
         )
+        elapsed = time.perf_counter() - t_start
+
         if proc.returncode != 0:
             err_msg = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
-            logger.error(f"FFmpeg conversion failed for {in_p.name}: {err_msg}")
+            logger.error("FFmpeg conversion failed for %s: %s", in_p.name, err_msg)
+            if out_p.exists():
+                try:
+                    out_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise AudioConversionError(f"FFmpeg conversion failed: {err_msg}")
 
         if not out_p.exists() or out_p.stat().st_size == 0:
+            if out_p.exists():
+                try:
+                    out_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise AudioConversionError("Converted WAV file is empty or missing.")
 
+        out_size = out_p.stat().st_size
+        logger.info(
+            "Stage (d): FFmpeg conversion completed in %.3fs: output=%s, size=%d bytes",
+            elapsed,
+            out_p.name,
+            out_size,
+        )
         return out_p
     except subprocess.TimeoutExpired as exc:
-        logger.error(f"FFmpeg conversion timed out for {in_p.name}")
-        raise AudioConversionError("Audio conversion timed out.") from exc
-    except AudioConversionError:
+        elapsed = time.perf_counter() - t_start
+        logger.error(
+            "FFmpeg conversion timed out after %.2fs (>%ds limit) for %s",
+            elapsed,
+            CONVERSION_TIMEOUT_SECONDS,
+            in_p.name,
+        )
+        if out_p.exists():
+            try:
+                out_p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise AudioConversionTimeoutError("Audio conversion timed out. Please try another audio file.") from exc
+    except (AudioConversionError, AudioConversionTimeoutError):
         raise
     except Exception as exc:
-        logger.error(f"Unexpected error during audio conversion for {in_p.name}: {exc}", exc_info=True)
+        logger.error("Unexpected error during audio conversion for %s: %s", in_p.name, exc, exc_info=True)
+        if out_p.exists():
+            try:
+                out_p.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise AudioConversionError(f"Audio conversion failed: {exc}") from exc
 
 
@@ -195,6 +246,8 @@ def load_and_validate_audio(wav_path: Path | str, source: str = "upload") -> tup
     p = Path(wav_path)
     if not p.exists():
         raise FileNotFoundError(f"WAV file not found: {p}")
+
+    logger.info("Stage (e): Converted WAV validation started: %s", p.name)
 
     try:
         audio, sample_rate = sf.read(str(p), dtype="float32")
@@ -227,5 +280,12 @@ def load_and_validate_audio(wav_path: Path | str, source: str = "upload") -> tup
         raise AudioValidationError(
             "The audio signal is too quiet or empty. Please record again in a quiet environment."
         )
+
+    logger.info(
+        "Stage (f): Duration detection completed: duration=%.2fs, sample_rate=%d, rms=%.6f",
+        duration,
+        sample_rate,
+        rms,
+    )
 
     return audio, sample_rate, duration

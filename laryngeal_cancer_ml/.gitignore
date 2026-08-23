@@ -21,6 +21,7 @@ logs/
 # Temporary files and uploads
 uploads/
 laryngeal_uploads/
+test_samples/
 *.tmp
 
 # Environment Variables

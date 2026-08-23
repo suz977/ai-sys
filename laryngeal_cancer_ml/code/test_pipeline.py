@@ -168,13 +168,57 @@ def run_tests():
     assert res_405.is_json
     assert res_405.get_json().get("success") is False
 
-    # 18. Check upload dir is clean
+    # 18. Specific WhatsApp MP3 test
+    whatsapp_mp3_path = Path(r"C:\Users\suyas\Downloads\WhatsApp Ptt 2026-08-23 at 23.20.53.mp3")
+    if whatsapp_mp3_path.exists():
+        with open(whatsapp_mp3_path, "rb") as f:
+            data = {"audio": (f, "WhatsApp Ptt 2026-08-23 at 23.20.53.mp3"), "source": "upload"}
+            res = client.post("/predict", data=data, content_type="multipart/form-data")
+        json_data = res.get_json()
+        print(
+            f"WhatsApp Ptt MP3 test: Status {res.status_code}, "
+            f"Pred: {json_data.get('prediction')}, Conf: {json_data.get('confidence')}%, "
+            f"Dur: {json_data.get('duration')}s"
+        )
+        assert res.status_code == 200
+        assert json_data.get("success") is True
+        assert json_data.get("prediction") == "Normal"
+
+    # 19. Specific WhatsApp OGG test
+    whatsapp_ogg_path = Path(r"C:\Users\suyas\Downloads\WhatsApp Ptt 2026-08-23 at 23.20.53.ogg")
+    if whatsapp_ogg_path.exists():
+        with open(whatsapp_ogg_path, "rb") as f:
+            data = {"audio": (f, "WhatsApp Ptt 2026-08-23 at 23.20.53.ogg"), "source": "upload"}
+            res = client.post("/predict", data=data, content_type="multipart/form-data")
+        json_data = res.get_json()
+        print(
+            f"WhatsApp Ptt OGG test: Status {res.status_code}, "
+            f"Pred: {json_data.get('prediction')}, Conf: {json_data.get('confidence')}%, "
+            f"Dur: {json_data.get('duration')}s"
+        )
+        assert res.status_code == 200
+        assert json_data.get("success") is True
+        assert json_data.get("prediction") == "Normal"
+
+    # 20. Hard timeout simulation test
+    import unittest.mock as mock
+    with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=20)):
+        with open(pep_talk_mp3, "rb") as f:
+            data = {"audio": (f, "timeout_test.mp3"), "source": "upload"}
+            res = client.post("/predict", data=data, content_type="multipart/form-data")
+        json_data = res.get_json()
+        print(f"Timeout simulation test: Status {res.status_code}, Response: {json_data}")
+        assert res.status_code == 400
+        assert json_data.get("success") is False
+        assert json_data.get("error") == "Audio conversion timed out. Please try another audio file."
+
+    # 21. Check upload dir is clean
     remaining_files = list(UPLOAD_DIR.glob("*")) if UPLOAD_DIR.exists() else []
     print(f"Remaining temp files in {UPLOAD_DIR}: {len(remaining_files)}")
     assert len(remaining_files) == 0
 
     print("============================================================")
-    print("ALL 18 TEST CASES PASSED SUCCESSFULLY!")
+    print("ALL TEST CASES PASSED SUCCESSFULLY!")
     print("============================================================")
 
 
