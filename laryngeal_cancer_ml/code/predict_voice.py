@@ -1,4 +1,5 @@
 import argparse
+import logging
 from pathlib import Path
 import sys
 
@@ -6,10 +7,13 @@ import librosa
 import numpy as np
 import tensorflow as tf
 
-
 BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR / "code"))
+
 DEFAULT_MODEL_PATH = BASE_DIR / "models" / "voice_cnn_model_best.keras"
 DEFAULT_NORM_PATH = BASE_DIR / "models" / "feature_norm_stats.npz"
+
+logger = logging.getLogger(__name__)
 
 LABELS = {
     0: "Normal",
@@ -18,20 +22,40 @@ LABELS = {
 }
 
 
-def extract_mfcc(path: str) -> np.ndarray:
-    y_audio, sr = librosa.load(path, sr=22050)
-    y_audio, _ = librosa.effects.trim(y_audio)
+def extract_mfcc(path: str | Path) -> np.ndarray:
+    p = Path(path)
+    temp_converted = None
+    try:
+        try:
+            y_audio, sr = librosa.load(str(p), sr=22050)
+        except Exception as exc:
+            logger.debug(f"Direct audio loading failed for {p.name} ({exc}), using FFmpeg converter")
+            try:
+                from audio_utils import convert_audio_to_standard_wav
 
-    mfcc = librosa.feature.mfcc(y=y_audio, sr=sr, n_mfcc=40).T
+                temp_converted = convert_audio_to_standard_wav(p)
+                y_audio, sr = librosa.load(str(temp_converted), sr=22050)
+            except Exception as inner_exc:
+                raise ValueError("Unable to process the audio file.") from inner_exc
 
-    max_len = 200
-    if mfcc.shape[0] < max_len:
-        pad_width = max_len - mfcc.shape[0]
-        mfcc = np.pad(mfcc, ((0, pad_width), (0, 0)))
-    else:
-        mfcc = mfcc[:max_len]
+        y_audio, _ = librosa.effects.trim(y_audio)
 
-    return mfcc.astype(np.float32)
+        mfcc = librosa.feature.mfcc(y=y_audio, sr=sr, n_mfcc=40).T
+
+        max_len = 200
+        if mfcc.shape[0] < max_len:
+            pad_width = max_len - mfcc.shape[0]
+            mfcc = np.pad(mfcc, ((0, pad_width), (0, 0)))
+        else:
+            mfcc = mfcc[:max_len]
+
+        return mfcc.astype(np.float32)
+    finally:
+        if temp_converted and temp_converted.exists():
+            try:
+                temp_converted.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_cnn_model(model_path: Path = DEFAULT_MODEL_PATH) -> tf.keras.Model:
@@ -45,7 +69,7 @@ def load_norm_stats(norm_path: Path = DEFAULT_NORM_PATH) -> tuple[np.ndarray, np
 
 def preprocess_audio(path: str | Path, mean: np.ndarray, std: np.ndarray) -> np.ndarray:
     try:
-        features = extract_mfcc(str(path))
+        features = extract_mfcc(path)
         features = (features - mean.squeeze(axis=(0, 1))) / std.squeeze(axis=(0, 1))
         return np.expand_dims(features, axis=0)
     except Exception as exc:
@@ -130,7 +154,7 @@ def main() -> None:
     print(f"\nProcessing audio file: {audio_path.name}")
 
     try:
-        features = extract_mfcc(str(audio_path))
+        features = extract_mfcc(audio_path)
     except Exception as exc:
         print(f"Error extracting features: {exc}")
         sys.exit(1)

@@ -40,7 +40,7 @@ const state = {
 const maxFileSize = 16 * 1024 * 1024;
 const minRecordingSeconds = 3;
 const maxRecordingSeconds = 30;
-const uploadExtensions = ["wav", "mp3", "m4a"];
+const uploadExtensions = ["wav", "mp3", "m4a", "webm", "ogg"];
 let selectedFile = null;
 let selectedSource = "upload";
 let appState = state.IDLE;
@@ -178,7 +178,7 @@ function setMode(mode) {
 function validateUploadFile(file) {
   const extension = file.name.split(".").pop().toLowerCase();
   if (!uploadExtensions.includes(extension)) {
-    return "Unsupported file type. Please upload a WAV, MP3, or M4A file.";
+    return "Unsupported file type. Please upload a WAV, MP3, M4A, WebM, or OGG file.";
   }
   if (file.size > maxFileSize) {
     return "File is too large. Please upload an audio file under 16 MB.";

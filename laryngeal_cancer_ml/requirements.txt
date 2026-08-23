@@ -7,3 +7,4 @@ librosa==1.0.0
 soundfile==0.14.0
 scikit-learn==1.9.0
 matplotlib==3.11.1
+imageio-ffmpeg==0.6.0

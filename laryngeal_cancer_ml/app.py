@@ -1,18 +1,23 @@
-from pathlib import Path
+import logging
 import os
+from pathlib import Path
 import sys
 import tempfile
 import uuid
 
 from flask import Flask, jsonify, render_template, request
-import librosa
-import numpy as np
-import soundfile as sf
 from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR / "code"))
 
+from audio_utils import (
+    AudioConversionError,
+    AudioValidationError,
+    check_ffmpeg_version,
+    convert_audio_to_standard_wav,
+    load_and_validate_audio,
+)
 from predict_voice import (
     DEFAULT_MODEL_PATH,
     DEFAULT_NORM_PATH,
@@ -21,13 +26,15 @@ from predict_voice import (
     predict_with_model,
 )
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("laryngeal_app")
 
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_FOLDER", tempfile.gettempdir())) / "laryngeal_uploads"
 ALLOWED_EXTENSIONS = {"wav", "mp3", "m4a", "webm", "ogg"}
 MAX_UPLOAD_SIZE = 16 * 1024 * 1024
-MIN_RECORDING_SECONDS = 3.0
-MAX_AUDIO_SECONDS = 32.0
-MIN_SIGNAL_RMS = 1e-5
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_SIZE
@@ -37,6 +44,7 @@ MODEL = None
 NORM_MEAN = None
 NORM_STD = None
 MODEL_LOAD_ERROR = None
+FFMPEG_STATUS = None
 
 
 def allowed_file(filename: str) -> bool:
@@ -44,61 +52,41 @@ def allowed_file(filename: str) -> bool:
 
 
 def load_prediction_resources() -> None:
-    global MODEL, NORM_MEAN, NORM_STD, MODEL_LOAD_ERROR
+    global MODEL, NORM_MEAN, NORM_STD, MODEL_LOAD_ERROR, FFMPEG_STATUS
 
     try:
         MODEL = load_cnn_model(DEFAULT_MODEL_PATH)
         NORM_MEAN, NORM_STD = load_norm_stats(DEFAULT_NORM_PATH)
         MODEL_LOAD_ERROR = None
+        logger.info("CNN model and normalization stats loaded successfully.")
     except Exception as exc:
         MODEL_LOAD_ERROR = exc
+        logger.error(f"Failed to load model resources: {exc}", exc_info=True)
+
+    try:
+        FFMPEG_STATUS = check_ffmpeg_version()
+        logger.info(f"FFmpeg verified: {FFMPEG_STATUS}")
+    except Exception as exc:
+        FFMPEG_STATUS = f"Unavailable: {exc}"
+        logger.error(f"FFmpeg verification warning: {exc}")
 
 
 def error_response(message: str, status_code: int = 400):
     return jsonify({"success": False, "error": message}), status_code
 
 
-def load_audio_for_validation(path: Path) -> tuple[np.ndarray, int, float]:
-    try:
-        audio, sample_rate = librosa.load(path, sr=None, mono=True)
-    except Exception as exc:
-        raise ValueError("Unable to process the audio file.") from exc
-
-    if audio.size == 0:
-        raise ValueError("The uploaded audio is empty.")
-
-    duration = float(librosa.get_duration(y=audio, sr=sample_rate))
-    return audio, sample_rate, duration
-
-
-def validate_audio(path: Path, source: str) -> tuple[np.ndarray, int, float]:
-    audio, sample_rate, duration = load_audio_for_validation(path)
-
-    if source == "recording" and duration < MIN_RECORDING_SECONDS:
-        raise ValueError("Recording is too short. Please record your voice for at least 3 seconds.")
-    if duration > MAX_AUDIO_SECONDS:
-        raise ValueError("Audio is too long. Please keep recordings under 30 seconds.")
-
-    rms = float(np.sqrt(np.mean(np.square(audio)))) if audio.size else 0.0
-    if rms < MIN_SIGNAL_RMS:
-        raise ValueError("The audio signal is too quiet or empty. Please record again in a quiet environment.")
-
-    return audio, sample_rate, duration
-
-
-def prepare_audio_for_prediction(path: Path, source: str) -> tuple[Path, Path | None, float]:
-    audio, sample_rate, duration = validate_audio(path, source)
-    if path.suffix.lower() in {".webm", ".ogg"}:
-        converted_path = UPLOAD_DIR / f"{path.stem}_converted.wav"
-        sf.write(converted_path, audio, sample_rate)
-        return converted_path, converted_path, duration
-
-    return path, None, duration
-
-
 @app.get("/health")
 def health():
-    return jsonify({"status": "healthy"}), 200
+    return (
+        jsonify(
+            {
+                "status": "healthy" if MODEL_LOAD_ERROR is None else "degraded",
+                "model_loaded": MODEL is not None,
+                "ffmpeg": FFMPEG_STATUS,
+            }
+        ),
+        200 if MODEL_LOAD_ERROR is None else 503,
+    )
 
 
 @app.get("/")
@@ -109,6 +97,7 @@ def index():
 @app.post("/predict")
 def predict():
     if MODEL_LOAD_ERROR is not None or MODEL is None or NORM_MEAN is None or NORM_STD is None:
+        logger.error(f"Predict request rejected because model not loaded: {MODEL_LOAD_ERROR}")
         return error_response("The prediction model could not be loaded.", 503)
 
     if "audio" not in request.files:
@@ -122,19 +111,27 @@ def predict():
         return error_response("Unsupported file type. Please upload a WAV, MP3, M4A, WebM, or OGG file.")
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    original_name = secure_filename(file.filename)
+    original_name = secure_filename(file.filename) or "recording.wav"
     suffix = Path(original_name).suffix.lower()
-    temp_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{suffix}"
-    converted_path = None
+    temp_input_path = UPLOAD_DIR / f"{uuid.uuid4().hex}{suffix}"
+    temp_converted_wav = None
     source = request.form.get("source", "upload")
 
     try:
-        file.save(temp_path)
-        if temp_path.stat().st_size == 0:
+        file.save(temp_input_path)
+        if temp_input_path.stat().st_size == 0:
             return error_response("The uploaded file is empty.")
 
-        prediction_path, converted_path, duration = prepare_audio_for_prediction(temp_path, source)
-        result = predict_with_model(prediction_path, MODEL, NORM_MEAN, NORM_STD)
+        # Convert uploaded/recorded audio (M4A, MP3, WebM, OGG, or non-standard WAV)
+        # to normalized 22050 Hz 16-bit mono WAV using FFmpeg
+        temp_converted_wav = convert_audio_to_standard_wav(temp_input_path)
+
+        # Validate audio content and duration
+        _audio, _sample_rate, duration = load_and_validate_audio(temp_converted_wav, source=source)
+
+        # Run CNN prediction on the standardized audio
+        result = predict_with_model(temp_converted_wav, MODEL, NORM_MEAN, NORM_STD)
+
         return jsonify(
             {
                 "success": True,
@@ -147,18 +144,22 @@ def predict():
                 },
             }
         )
-    except ValueError as exc:
-        return error_response(str(exc))
-    except Exception:
-        return error_response("Model prediction failed.", 500)
+    except AudioValidationError as exc:
+        logger.warning(f"Audio validation failed for '{original_name}': {exc}")
+        return error_response(str(exc), 400)
+    except AudioConversionError as exc:
+        logger.error(f"Audio conversion failed for '{original_name}': {exc}", exc_info=True)
+        return error_response("Unable to process this audio format. Please try WAV, MP3, or M4A.", 400)
+    except Exception as exc:
+        logger.error(f"Unexpected prediction exception for '{original_name}': {exc}", exc_info=True)
+        return error_response("Unable to process this audio file. Please ensure the file is valid.", 500)
     finally:
-        try:
-            if converted_path and converted_path.exists():
-                os.remove(converted_path)
-            if temp_path.exists():
-                os.remove(temp_path)
-        except OSError:
-            pass
+        for p in (temp_input_path, temp_converted_wav):
+            if p and p.exists():
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.debug(f"Failed to delete temp file {p}: {exc}")
 
 
 @app.errorhandler(413)
